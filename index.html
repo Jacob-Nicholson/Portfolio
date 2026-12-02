@@ -4,7 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1"> 
   <title>Jacob's Portfolio</title> 
-  <link rel="stylesheet" href="/css/style.css?v=18"> 
+  <link rel="stylesheet" href="/css/style.css?v=19"> 
   <link rel="preconnect" href="https://fonts.googleapis.com"> 
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin> 
   <link href="https://fonts.googleapis.com/css2?family=Pontano+Sans:wght@300..700&display=swap" rel="stylesheet">
@@ -88,6 +88,9 @@
     const hmwHeading = document.querySelector('.HMW .pontano-sans-custom');
 
     const caseStudies = document.querySelectorAll('.case-study');
+    // each card's link; the current one shows its "View Case Study" pill at
+    // the bottom of the screen on phones (see the end of style.css)
+    const cardLinks = Array.from(caseStudies, card => card.closest('a'));
     const sideDots = document.querySelectorAll('.dock-parent');
     const dotsNavContainer = document.querySelector('.page-dock');
 
@@ -271,6 +274,8 @@
         sideDots.forEach(dot => {
           dot.classList.remove('is-active');
         });
+
+        cardLinks.forEach(link => link.classList.remove('is-current'));
       }
 
     });
@@ -367,6 +372,13 @@
             sideDots[studyIndex].classList.add('is-active');
           }
 
+          cardLinks.forEach(link => link.classList.remove('is-current'));
+
+          if (cardLinks[studyIndex]) {
+
+            cardLinks[studyIndex].classList.add('is-current');
+          }
+
 
           /* ----------------------------------------------------------------------
              FORCE SCROLL UPDATE
@@ -407,6 +419,11 @@
              ---------------------------------------------------------------------- */
 
           caseMeta.classList.remove('active');
+
+          if (cardLinks[studyIndex]) {
+
+            cardLinks[studyIndex].classList.remove('is-current');
+          }
 
 
           /* ----------------------------------------------------------------------
@@ -484,9 +501,9 @@
 </script>
 
   <script src="/js/dock.js?v=13" defer></script>
-  <script src="/js/home-mobile.js?v=15" defer></script>
-  <script src="/js/home-end.js?v=16" defer></script>
-  <script src="/js/view-cursor.js?v=13" defer></script>
+  <script src="/js/home-mobile.js?v=16" defer></script>
+  <script src="/js/home-end.js?v=17" defer></script>
+  <script src="/js/view-cursor.js?v=14" defer></script>
   <footer></footer>
 </body>
 </html>

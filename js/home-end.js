@@ -44,11 +44,14 @@
   }
 
   var dock = document.querySelector('.page-dock');
+  // phones: the fixed "View Case Study" pills sit inside this column
+  var pills = document.querySelector('.right-col-grid');
 
   function lift() {
     var by = (more ? Math.max(0, window.scrollY - settled) : 0) + 'px';
     if (leftCol) leftCol.style.setProperty('--end-lift', by);
     if (dock) dock.style.setProperty('--end-lift', by);
+    if (pills) pills.style.setProperty('--end-lift', by);
   }
 
   function fit() {

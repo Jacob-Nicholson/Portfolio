@@ -1,10 +1,10 @@
 /* Home page "View" pill.
    - Mouse or trackpad (at any window width): it follows the cursor while it
      is over a project card.
-   - Touch, phone layout: it sits beside the card, centred in the space to the
-     card's left and on the card's height (data-pill="side").
-   - Touch, wide layout (or a phone too narrow for the side spot): 12px under
-     the card, centred on the part of the card that is on screen. */
+   - Touch, phone layout: "View Case Study" fixed at the bottom of the
+     screen, shown for the current card only (CSS; index.html marks the card).
+   - Touch, wide layout: 12px under the card, centred on the part of the card
+     that is on screen. */
 (function () {
   var mq = window.matchMedia('(hover: hover) and (pointer: fine)');
   var links = Array.prototype.slice.call(document.querySelectorAll('.sub-row > a'));
@@ -44,29 +44,20 @@
   });
 
   var phone = window.matchMedia('(max-width: 768px)');
-  var SIDE_ROOM = 16;   // the side spot needs the pill's width plus this much
-
-  // Touch: place each pill beside its card (phones) or under it.
+  // Touch, wide layout: centre each pill under the visible part of its card.
+  // (Phones place it at the bottom of the screen in CSS, so nothing to do.)
   function centreOnVisible() {
     var viewW = document.documentElement.clientWidth;
     links.forEach(function (link) {
       var card = link.querySelector('.case-study') || link;
       var pill = link.querySelector('.view-pill');
       if (!pill) return;
-      if (mq.matches) {
+      if (mq.matches || phone.matches) {
         link.style.removeProperty('--pill-shift');
-        link.removeAttribute('data-pill');
         return;
       }
       var c = card.getBoundingClientRect();
       var a = link.getBoundingClientRect();
-      var aCentre = (a.left + a.right) / 2;
-      if (phone.matches && c.left >= pill.offsetWidth + SIDE_ROOM) {
-        link.setAttribute('data-pill', 'side');
-        link.style.setProperty('--pill-shift', Math.round(c.left / 2 - aCentre) + 'px');
-        return;
-      }
-      link.removeAttribute('data-pill');
       var left = Math.max(c.left, 0);
       var right = Math.min(c.right, viewW);
       if (right <= left) return;

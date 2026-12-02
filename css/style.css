@@ -1583,16 +1583,6 @@ html.pw-locked body > *:not(.pw-gate) { visibility: hidden; }
   }
 }
 
-/* Phones: beside the card instead, centred in the space to its left and
-   on the card's height (js/view-cursor.js sets data-pill="side" when that
-   space is wide enough, and --pill-shift to centre it there). */
-@media (hover: none), (pointer: coarse) {
-  .sub-row > a[data-pill="side"] .view-pill {
-    top: 50%;
-    translate: -50% -50%;
-  }
-}
-
 /* Touch screens that use the wide (desktop) layout, e.g. tablets: the link
    becomes a block as tall as its row, so "100%" is the bottom of the card. */
 @media (hover: none) and (min-width: 769px), (pointer: coarse) and (min-width: 769px) {
@@ -2027,4 +2017,78 @@ html.dock-jump { scroll-snap-type: none; }
     height: 2.15em;
     padding: 0 1.75em;
   }
+}
+
+
+/* ==========================================================================
+   HOME PAGE ON PHONES: DOTS BESIDE THE CARD, "VIEW CASE STUDY" AT THE BOTTOM
+   The project dots stand in a column in the space to the left of the
+   snapped card, centred on its height (cards snap 56px from the top and are
+   74.375vw tall; they start 30vw in). The touch "View Case Study" pill takes
+   the dots' old place, centred at the bottom of the screen: each card's pill
+   is fixed there, and only the current card's is shown (index.html adds
+   .is-current to that card's link). Case-study pages keep their bottom dock.
+   ========================================================================== */
+@media (max-width: 768px) {
+  .page-dock:not(.on-case) {
+    /* a touch smaller than the phone default (same as the desktop dots) */
+    --dock-dot: 19px;
+    --dock-gap: 14px;
+    inset: auto;
+    left: 22vw;                 /* close to the card, which starts at 30vw */
+    top: calc(56px + 74.375vw / 2);
+    width: auto;
+    margin: 0;
+    flex-direction: column;
+    transform: translate(-50%, -50%);
+  }
+
+  .page-dock:not(.on-case) .dock-parent::after { inset: -4px -14px; }   /* tall column: widen the target sideways */
+}
+
+@media (max-width: 768px) and (hover: none), (max-width: 768px) and (pointer: coarse) {
+  .sub-row > a .view-pill {
+    position: fixed;
+    top: auto;
+    left: 50%;
+    bottom: calc(var(--dock-offset) + env(safe-area-inset-bottom, 0px));
+    translate: -50% calc(-1 * var(--end-lift, 0px));   /* leaves with the last card (js/home-end.js) */
+    z-index: 80;
+    height: 36px;
+    padding: 0 20px;
+    font-size: 17px;
+    opacity: 0;
+    visibility: hidden;
+    pointer-events: none;
+    transition: opacity 0.3s ease, visibility 0s linear 0.3s;
+  }
+
+  .sub-row > a.is-current .view-pill {
+    opacity: 1;
+    visibility: visible;
+    pointer-events: auto;
+    transition: opacity 0.3s ease;
+  }
+
+  .sub-row > a .view-pill .view-long { display: inline; }
+  .sub-row > a .view-pill .view-short { display: none; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .sub-row > a .view-pill,
+  .sub-row > a.is-current .view-pill { transition: none; }
+}
+
+
+/* ==========================================================================
+   CASE STUDIES ON PHONES: BACK ARROW INSTEAD OF THE DOT DOCK
+   The dock is hidden and the undergrad pages' back arrow (.ug-nav) takes
+   the top-left corner, linking home. On wider screens the dock stays and
+   the arrow is hidden.
+   ========================================================================== */
+.case-back { display: none; }
+
+@media (max-width: 768px) {
+  .page-dock.on-case { display: none; }
+  .case-back { display: flex; }
 }
