@@ -1,23 +1,26 @@
 # .github/workflows/update-days-open.yml
 #
-# Fills a "Days Open" Number field on every issue in a GitHub Project:
-#   Days Open = (closed date, or now if still open) - created date, in whole days
+# Keeps two Number issue fields up to date for every issue on a GitHub Project board:
 #
-# Works with either kind of field:
-#   FIELD_KIND: issue    -> an issue field (shows under "Fields" on the issue itself)
-#   FIELD_KIND: project  -> a project custom field (shows inside the project box)
+#   Days Open               = (closed date, or now if still open) - created date
+#   Days in current column  = time since the card last moved to a new Status column
+#                             (or since it was added to the board, if it never moved).
+#                             Stops counting when the issue is closed.
+#
+# Both are whole days: full 24-hour periods, rounded down.
 #
 # Setup:
-#   1. Create the Number field (issue field or project field).
-#   2. Save a classic personal access token with the `repo` and `project` scopes
+#   1. Create both issue fields (type Number).
+#   2. Type any number into BOTH fields on one issue on the board, so the script
+#      can find the fields' IDs (or fill in the *_ID values below).
+#   3. Save a classic personal access token with the `repo` and `project` scopes
 #      as the repo secret PROJECT_TOKEN.
-#   3. Set the values under `env:` below.
 
 name: Update Days Open
 
 on:
   schedule:
-    - cron: "17 6 * * *"        # daily, so open tickets keep counting up
+    - cron: "17 6 * * *"        # daily ~1:17 AM Eastern (2:17 AM during daylight saving)
   issues:
     types: [closed, reopened]   # immediate update for issues in this repo
   workflow_dispatch:            # run manually from the Actions tab
@@ -28,44 +31,35 @@ jobs:
     steps:
       - uses: actions/github-script@v8
         env:
-          OWNER_TYPE: user                 # "user" for a personal project, "organization" for an org project
-          ORG: Jacob-Nicholson             # your GitHub username (or the org name)
-          PROJECT_NUMBER: "2"              # from the project URL: .../projects/<number>
-          FIELD_KIND: issue                # "issue" or "project"
-          FIELD_NAME: "Days Open"          # exact field name
-          FIELD_ID: ""                     # optional: issue field's numeric ID, if the script can't find it
+          OWNER_TYPE: user                          # "user" for a personal project, "organization" for an org project
+          ORG: Jacob-Nicholson                      # your GitHub username (or the org name)
+          PROJECT_NUMBER: "2"                       # from the project URL: .../projects/<number>
+          DAYS_OPEN_FIELD: "Days Open"              # exact issue field name
+          DAYS_OPEN_FIELD_ID: ""                    # optional numeric ID, if the script can't find it
+          COLUMN_FIELD: "Days in current column"    # exact issue field name
+          COLUMN_FIELD_ID: ""                       # optional numeric ID, if the script can't find it
         with:
           github-token: ${{ secrets.PROJECT_TOKEN }}
           script: |
             const owner = process.env.ORG;
             const number = parseInt(process.env.PROJECT_NUMBER, 10);
-            const kind = (process.env.FIELD_KIND || 'issue').trim().toLowerCase();
-            const fname = process.env.FIELD_NAME.trim();
             const ownerType = process.env.OWNER_TYPE === 'user' ? 'user' : 'organization';
             const DAY_MS = 24 * 60 * 60 * 1000;
             const now = Date.now();
-            const API_HEADERS = { 'X-GitHub-Api-Version': '2026-03-10' };
+            const API = { 'X-GitHub-Api-Version': '2026-03-10' };
             const same = (a, b) => a.trim().toLowerCase() === b.trim().toLowerCase();
+            const wholeDays = (from, to) => Math.max(0, Math.floor((to - from) / DAY_MS));
 
-            // ---------- 1. Load the project, its fields, and all its items ----------
+            // ---------- 1. Load the project and every issue on it ----------
             const head = await github.graphql(`
               query($owner: String!, $number: Int!) {
-                owner: ${ownerType}(login: $owner) {
-                  projectV2(number: $number) {
-                    id
-                    title
-                    fields(first: 50) {
-                      nodes { ... on ProjectV2FieldCommon { id name dataType } }
-                    }
-                  }
-                }
+                owner: ${ownerType}(login: $owner) { projectV2(number: $number) { id title } }
               }`, { owner, number });
-
             const proj = head.owner?.projectV2;
             if (!proj) { core.setFailed(`No project #${number} found for ${ownerType} "${owner}".`); return; }
-            core.info(`Project #${number}: "${proj.title}"  (field kind: ${kind}, field name: "${fname}")`);
+            core.info(`Project #${number}: "${proj.title}"`);
 
-            const items = [];
+            const issues = [];
             let cursor = null;
             do {
               const { node } = await github.graphql(`
@@ -75,128 +69,144 @@ jobs:
                       items(first: 100, after: $cursor) {
                         pageInfo { hasNextPage endCursor }
                         nodes {
-                          id
-                          fieldValues(first: 30) {
-                            nodes {
-                              ... on ProjectV2ItemFieldNumberValue {
-                                number
-                                field { ... on ProjectV2FieldCommon { name } }
-                              }
-                            }
-                          }
+                          createdAt
                           content {
                             ... on Issue {
-                              number createdAt closedAt
+                              id number createdAt closedAt
                               repository { name owner { login } }
                             }
-                            ... on PullRequest { number createdAt closedAt }
                           }
                         }
                       }
                     }
                   }
                 }`, { id: proj.id, cursor });
-              items.push(...node.items.nodes);
+              for (const item of node.items.nodes) {
+                if (item.content?.repository) issues.push({ ...item.content, addedAt: item.createdAt });
+              }
               cursor = node.items.pageInfo.hasNextPage ? node.items.pageInfo.endCursor : null;
             } while (cursor);
-            core.info(`Found ${items.length} item(s) on the board.`);
+            core.info(`Found ${issues.length} issue(s) on the board.`);
 
-            const daysFor = c => {
-              const end = c.closedAt ? Date.parse(c.closedAt) : now;
-              return Math.floor((end - Date.parse(c.createdAt)) / DAY_MS);
-            };
-
-            let updated = 0, skipped = 0;
-
-            // ---------- 2a. PROJECT FIELD ----------
-            if (kind === 'project') {
-              const fields = proj.fields.nodes.filter(f => f && f.name);
-              core.info('Project fields:');
-              for (const f of fields) core.info(`  - "${f.name}" (${f.dataType})`);
-              const field = fields.find(f => same(f.name, fname));
-              if (!field) { core.setFailed(`No project field named "${fname}". Use a name from the list above.`); return; }
-              if (field.dataType !== 'NUMBER') { core.setFailed(`"${field.name}" is ${field.dataType}; it must be Number.`); return; }
-
-              for (const item of items) {
-                const c = item.content;
-                if (!c?.createdAt) { skipped++; continue; }
-                const days = daysFor(c);
-                const current = item.fieldValues.nodes.find(v => v?.field?.name && same(v.field.name, fname))?.number;
-                if (current === days) { skipped++; continue; }
-                await github.graphql(`
-                  mutation($p: ID!, $i: ID!, $f: ID!, $v: Float!) {
-                    updateProjectV2ItemFieldValue(input: {
-                      projectId: $p, itemId: $i, fieldId: $f, value: { number: $v }
-                    }) { projectV2Item { id } }
-                  }`, { p: proj.id, i: item.id, f: field.id, v: days });
-                core.info(`  set "${fname}" = ${days} on item ${item.id}`);
-                updated++;
+            // ---------- 2. When did each card last change column (on THIS board)? ----------
+            async function lastColumnMove(issueId) {
+              try {
+                const { node } = await github.graphql(`
+                  query($id: ID!) {
+                    node(id: $id) {
+                      ... on Issue {
+                        timelineItems(itemTypes: [PROJECT_V2_ITEM_STATUS_CHANGED_EVENT], last: 50) {
+                          nodes {
+                            ... on ProjectV2ItemStatusChangedEvent {
+                              createdAt status project { id }
+                            }
+                          }
+                        }
+                      }
+                    }
+                  }`, { id: issueId });
+                const moves = (node?.timelineItems?.nodes || [])
+                  .filter(e => e?.createdAt && e.project?.id === proj.id);
+                return moves.length ? moves[moves.length - 1] : null;
+              } catch (e) {
+                core.warning(`Couldn't read column history: ${e.message}`);
+                return null;
               }
-              core.info(`Done. Updated ${updated}, unchanged/skipped ${skipped}.`);
-              return;
             }
 
-            // ---------- 2b. ISSUE FIELD ----------
-            const issues = items.map(i => i.content).filter(c => c?.repository && c.createdAt);
-
-            // Read each issue's current issue-field values (also used to discover the field ID)
+            // ---------- 3. Read current issue-field values (also finds the field IDs) ----------
+            const key = c => `${c.repository.owner.login}/${c.repository.name}#${c.number}`;
             const valuesByIssue = new Map();
             for (const c of issues) {
-              const key = `${c.repository.owner.login}/${c.repository.name}#${c.number}`;
               try {
                 const { data } = await github.request(
                   'GET /repos/{owner}/{repo}/issues/{issue_number}/issue-field-values',
                   { owner: c.repository.owner.login, repo: c.repository.name,
-                    issue_number: c.number, per_page: 100, headers: API_HEADERS });
-                valuesByIssue.set(key, Array.isArray(data) ? data : []);
+                    issue_number: c.number, per_page: 100, headers: API });
+                valuesByIssue.set(key(c), Array.isArray(data) ? data : []);
               } catch (e) {
-                core.warning(`Couldn't read issue fields on ${key}: ${e.message}`);
-                valuesByIssue.set(key, []);
+                core.warning(`Couldn't read issue fields on ${key(c)}: ${e.message}`);
+                valuesByIssue.set(key(c), []);
               }
             }
 
-            // Find the field ID: FIELD_ID setting -> org field list -> any issue that already has a value
-            let fieldId = process.env.FIELD_ID ? parseInt(process.env.FIELD_ID, 10) : null;
-            if (!fieldId && ownerType === 'organization') {
+            const seen = new Map();
+            for (const vals of valuesByIssue.values())
+              for (const v of vals) if (v.issue_field_name) seen.set(v.issue_field_name, v);
+
+            let orgFields = [];
+            if (ownerType === 'organization') {
               try {
-                const { data } = await github.request('GET /orgs/{org}/issue-fields',
-                  { org: owner, headers: API_HEADERS });
-                const f = (data || []).find(x => x.name && same(x.name, fname));
-                if (f) fieldId = f.id;
+                const { data } = await github.request('GET /orgs/{org}/issue-fields', { org: owner, headers: API });
+                orgFields = data || [];
               } catch (e) { core.info(`Org field lookup failed: ${e.message}`); }
             }
-            if (!fieldId) {
-              const seen = new Map();
-              for (const vals of valuesByIssue.values())
-                for (const v of vals) if (v.issue_field_name) seen.set(v.issue_field_name, v);
-              core.info('Issue fields seen on these issues:');
-              for (const [n, v] of seen) core.info(`  - "${n}" (id ${v.issue_field_id}, ${v.data_type})`);
-              for (const [n, v] of seen) if (same(n, fname)) fieldId = v.issue_field_id;
+
+            function findFieldId(name, idSetting) {
+              if (idSetting) return parseInt(idSetting, 10);
+              const o = orgFields.find(f => f.name && same(f.name, name));
+              if (o) return o.id;
+              for (const [n, v] of seen) if (same(n, name)) return v.issue_field_id;
+              return null;
             }
-            if (!fieldId) {
+
+            const openName = process.env.DAYS_OPEN_FIELD;
+            const colName = process.env.COLUMN_FIELD;
+            const openId = findFieldId(openName, process.env.DAYS_OPEN_FIELD_ID);
+            const colId = findFieldId(colName, process.env.COLUMN_FIELD_ID);
+
+            core.info('Issue fields seen on these issues:');
+            for (const [n, v] of seen) core.info(`  - "${n}" (id ${v.issue_field_id}, ${v.data_type})`);
+
+            const missing = [[openName, openId], [colName, colId]].filter(([, id]) => !id).map(([n]) => `"${n}"`);
+            if (missing.length) {
               core.setFailed(
-                `Couldn't find the issue field "${fname}". Type any number into "${fname}" ` +
-                `on one issue on the board and run again, or set FIELD_ID.`);
+                `Couldn't find ${missing.join(' and ')}. Type any number into ` +
+                `${missing.length > 1 ? 'those fields' : 'that field'} on one issue on the board ` +
+                `and run again (or set the *_ID values).`);
               return;
             }
-            core.info(`Using issue field "${fname}" (id ${fieldId}).`);
+            core.info(`Using "${openName}" (id ${openId}) and "${colName}" (id ${colId}).`);
 
+            // ---------- 4. Calculate and write both values ----------
+            let updated = 0, unchanged = 0;
             for (const c of issues) {
-              const key = `${c.repository.owner.login}/${c.repository.name}#${c.number}`;
-              const days = daysFor(c);
-              const current = valuesByIssue.get(key).find(v => v.issue_field_id === fieldId)?.value;
-              if (Number(current) === days && current !== null && current !== undefined) { skipped++; continue; }
+              const created = Date.parse(c.createdAt);
+              const closed = c.closedAt ? Date.parse(c.closedAt) : null;
+
+              // Days Open
+              const daysOpen = wholeDays(created, closed ?? now);
+
+              // Days in current column
+              const move = await lastColumnMove(c.id);
+              const enteredColumn = move ? Date.parse(move.createdAt) : Date.parse(c.addedAt);
+              const colEnd = closed ? Math.max(closed, enteredColumn) : now;
+              const daysInColumn = wholeDays(enteredColumn, colEnd);
+
+              const vals = valuesByIssue.get(key(c));
+              const cur = id => vals.find(v => v.issue_field_id === id)?.value;
+              const changes = [];
+              if (cur(openId) === null || cur(openId) === undefined || Number(cur(openId)) !== daysOpen)
+                changes.push({ field_id: openId, value: daysOpen });
+              if (cur(colId) === null || cur(colId) === undefined || Number(cur(colId)) !== daysInColumn)
+                changes.push({ field_id: colId, value: daysInColumn });
+
+              const where = move ? `in "${move.status}"` : 'no column moves recorded; counting from when added to board';
+              if (!changes.length) {
+                unchanged++;
+                core.info(`  ${key(c)}: open ${daysOpen}d, current column ${daysInColumn}d (${where}) - unchanged`);
+                continue;
+              }
               try {
-                // POST adds/updates this one field and leaves the issue's other fields alone
+                // POST updates only these fields and leaves the issue's other fields alone
                 await github.request('POST /repos/{owner}/{repo}/issues/{issue_number}/issue-field-values', {
                   owner: c.repository.owner.login, repo: c.repository.name, issue_number: c.number,
-                  issue_field_values: [{ field_id: fieldId, value: days }],
-                  headers: API_HEADERS,
+                  issue_field_values: changes, headers: API,
                 });
-                core.info(`  ${key}: "${fname}" = ${days}`);
                 updated++;
+                core.info(`  ${key(c)}: open ${daysOpen}d, current column ${daysInColumn}d (${where})`);
               } catch (e) {
-                core.warning(`  ${key}: couldn't set value: ${e.message}`);
+                core.warning(`  ${key(c)}: couldn't set values: ${e.message}`);
               }
             }
-            core.info(`Done. Updated ${updated}, unchanged/skipped ${skipped}.`);
+            core.info(`Done. Updated ${updated}, unchanged ${unchanged}.`);
