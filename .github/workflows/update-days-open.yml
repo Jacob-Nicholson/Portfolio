@@ -1,0 +1,110 @@
+# .github/workflows/update-days-open.yml
+#
+# Fills a Number field ("Days Open") on every issue/PR in a GitHub Project:
+#   Days Open = (closedAt, or now if still open) - createdAt, in whole days
+#
+# Setup:
+#   1. In the project, add a custom field of type Number named "Days Open".
+#   2. Create a token that can write to org projects (a GitHub App with
+#      Projects: read & write, or a classic PAT with the `project` + `repo` scopes)
+#      and save it as the repo secret PROJECT_TOKEN.
+#      (The built-in GITHUB_TOKEN cannot reach org-level projects.)
+#   3. Set OWNER_TYPE, ORG and PROJECT_NUMBER below (the number is in the
+#      project URL: github.com/users/<you>/projects/<number> or
+#      github.com/orgs/<org>/projects/<number>).
+
+name: Update Days Open
+
+on:
+  schedule:
+    - cron: "17 6 * * *"        # daily, so open tickets keep counting up
+  issues:
+    types: [closed, reopened]   # immediate update for issues in this repo
+  workflow_dispatch:            # run manually from the Actions tab
+
+jobs:
+  update:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/github-script@v7
+        env:
+          OWNER_TYPE: user          # "user" for a personal project, "organization" for an org project
+          ORG: Jacob-Nicholson      # your GitHub username (or the org name)
+          PROJECT_NUMBER: "1"
+          FIELD_NAME: "Days Open"
+        with:
+          github-token: ${{ secrets.PROJECT_TOKEN }}
+          script: |
+            const org = process.env.ORG;
+            const number = parseInt(process.env.PROJECT_NUMBER, 10);
+            const fname = process.env.FIELD_NAME;
+            const DAY_MS = 24 * 60 * 60 * 1000;
+            const now = Date.now();
+
+            // 1. Look up the project and the "Days Open" field
+            //    OWNER_TYPE "user" = personal project, "organization" = org project
+            const ownerType = process.env.OWNER_TYPE === 'user' ? 'user' : 'organization';
+            const result = await github.graphql(`
+              query($org: String!, $number: Int!, $fname: String!) {
+                owner: ${ownerType}(login: $org) {
+                  projectV2(number: $number) {
+                    id
+                    field(name: $fname) { ... on ProjectV2Field { id dataType } }
+                  }
+                }
+              }`, { org, number, fname });
+
+            const project = result.owner?.projectV2;
+            if (!project?.field?.id || project.field.dataType !== 'NUMBER') {
+              core.setFailed(`Project ${number} has no Number field named "${fname}".`);
+              return;
+            }
+
+            // 2. Walk every item in the project (100 per page)
+            let cursor = null, updated = 0, skipped = 0;
+            do {
+              const { node } = await github.graphql(`
+                query($id: ID!, $cursor: String, $fname: String!) {
+                  node(id: $id) {
+                    ... on ProjectV2 {
+                      items(first: 100, after: $cursor) {
+                        pageInfo { hasNextPage endCursor }
+                        nodes {
+                          id
+                          fieldValueByName(name: $fname) {
+                            ... on ProjectV2ItemFieldNumberValue { number }
+                          }
+                          content {
+                            ... on Issue       { createdAt closedAt }
+                            ... on PullRequest { createdAt closedAt }
+                          }
+                        }
+                      }
+                    }
+                  }
+                }`, { id: project.id, cursor, fname });
+
+              const page = node.items;
+              for (const item of page.nodes) {
+                const c = item.content;
+                if (!c?.createdAt) { skipped++; continue; }   // draft issues etc.
+
+                // 3. Duration = (closed date or now) - created date
+                const end = c.closedAt ? Date.parse(c.closedAt) : now;
+                const days = Math.floor((end - Date.parse(c.createdAt)) / DAY_MS);
+
+                // Only write when the value actually changed
+                if (item.fieldValueByName?.number === days) { skipped++; continue; }
+
+                await github.graphql(`
+                  mutation($p: ID!, $i: ID!, $f: ID!, $v: Float!) {
+                    updateProjectV2ItemFieldValue(input: {
+                      projectId: $p, itemId: $i, fieldId: $f, value: { number: $v }
+                    }) { projectV2Item { id } }
+                  }`, { p: project.id, i: item.id, f: project.field.id, v: days });
+                updated++;
+              }
+              cursor = page.pageInfo.hasNextPage ? page.pageInfo.endCursor : null;
+            } while (cursor);
+
+            core.info(`Updated ${updated} item(s), ${skipped} unchanged/skipped.`);
