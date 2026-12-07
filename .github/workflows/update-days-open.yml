@@ -30,8 +30,8 @@ jobs:
         env:
           OWNER_TYPE: user          # "user" for a personal project, "organization" for an org project
           ORG: Jacob-Nicholson      # your GitHub username (or the org name)
-          PROJECT_NUMBER: "1"
-          FIELD_NAME: "Days Open"
+          PROJECT_NUMBER: "2"
+          FIELD_NAME: "Days Open (Project)"
         with:
           github-token: ${{ secrets.PROJECT_TOKEN }}
           script: |
