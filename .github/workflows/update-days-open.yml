@@ -26,7 +26,7 @@ jobs:
   update:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/github-script@v7
+      - uses: actions/github-script@v8
         env:
           OWNER_TYPE: user          # "user" for a personal project, "organization" for an org project
           ORG: Jacob-Nicholson      # your GitHub username (or the org name)
@@ -45,20 +45,45 @@ jobs:
             //    OWNER_TYPE "user" = personal project, "organization" = org project
             const ownerType = process.env.OWNER_TYPE === 'user' ? 'user' : 'organization';
             const result = await github.graphql(`
-              query($org: String!, $number: Int!, $fname: String!) {
+              query($org: String!, $number: Int!) {
                 owner: ${ownerType}(login: $org) {
                   projectV2(number: $number) {
                     id
-                    field(name: $fname) { ... on ProjectV2Field { id dataType } }
+                    title
+                    fields(first: 50) {
+                      nodes {
+                        ... on ProjectV2FieldCommon { id name dataType }
+                      }
+                    }
                   }
                 }
-              }`, { org, number, fname });
+              }`, { org, number });
 
-            const project = result.owner?.projectV2;
-            if (!project?.field?.id || project.field.dataType !== 'NUMBER') {
-              core.setFailed(`Project ${number} has no Number field named "${fname}".`);
+            const proj = result.owner?.projectV2;
+            if (!proj) {
+              core.setFailed(`No project #${number} found for ${ownerType} "${org}".`);
               return;
             }
+
+            // List every field so mismatches are easy to spot in the log
+            const fields = proj.fields.nodes.filter(f => f && f.name);
+            core.info(`Project #${number}: "${proj.title}"`);
+            core.info('Fields on this project:');
+            for (const f of fields) core.info(`  - "${f.name}" (${f.dataType})`);
+
+            const match = fields.find(f => f.name.trim().toLowerCase() === fname.trim().toLowerCase());
+            if (!match) {
+              core.setFailed(
+                `Project "${proj.title}" has no field named "${fname}". ` +
+                `Pick a name from the list above, or add a Number field with ` +
+                `"+ Add field" on the board (an issue field won't work).`);
+              return;
+            }
+            if (match.dataType !== 'NUMBER') {
+              core.setFailed(`Field "${match.name}" is ${match.dataType}, but it needs to be a Number field.`);
+              return;
+            }
+            const project = { id: proj.id, field: match };
 
             // 2. Walk every item in the project (100 per page)
             let cursor = null, updated = 0, skipped = 0;
